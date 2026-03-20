@@ -1,0 +1,346 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  Calendar as CalendarIcon, 
+  Plus, 
+  BarChart3, 
+  LayoutDashboard, 
+  ChevronLeft, 
+  ChevronRight, 
+  Users, 
+  DollarSign, 
+  Filter, 
+  CheckCircle2,
+  Clock,
+  MapPin,
+  Sparkles,
+  MessageSquare,
+  TrendingUp,
+  X,
+  Link as LinkIcon,
+  AlertTriangle,
+  ArrowUpRight,
+  BrainCircuit,
+  Lightbulb
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  onSnapshot, 
+  query, 
+  doc, 
+  updateDoc 
+} from 'firebase/firestore';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  onAuthStateChanged 
+} from 'firebase/auth';
+
+// ========================================================================
+
+// ========================================================================
+const firebaseConfig = {
+  apiKey: "AIzaSyDWUca1BBblj_5P9ght-BmFqEkiWVIqlQ8",
+  authDomain: "app-ateliers-91fbf.firebaseapp.com",
+  projectId: "app-ateliers-91fbf",
+  storageBucket: "app-ateliers-91fbf.firebasestorage.app",
+  messagingSenderId: "159089398684",
+  appId: "1:159089398684:web:3698c828742402ac9aae59"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = 'ateliers-manager-v3'; // ID de tu aplicación
+
+// ========================================================================
+// --- 2. CONFIGURACIÓN DE GEMINI API (IA) ---
+// Pega aquí tu clave de API de Google AI Studio entre las comillas.
+// ========================================================================
+const apiKey = "TU_CLAVE_DE_GEMINI_AQUÍ"; 
+
+const callGemini = async (prompt, systemInstruction = "Eres un consultor experto en marketing para salones de belleza y academias de peluquería.") => {
+  if (!apiKey || apiKey.includes("TU_CLAVE")) return "Configura la clave de IA ✨";
+  
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+  const payload = {
+    contents: [{ parts: [{ text: prompt }] }],
+    systemInstruction: { parts: [{ text: systemInstruction }] }
+  };
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await response.json();
+    return data.candidates?.[0]?.content?.parts?.[0]?.text;
+  } catch (error) {
+    return "Error al conectar con la IA.";
+  }
+};
+
+const SUCURSALES = ['Autie Rafaela', 'Autie San Juan', 'Catamarca', 'Corrientes', 'Academia Bertoldi'];
+const MARCAS_SUGERIDAS = ['LOREAL', 'ESTEE LAUDER', 'LANCOME', 'CLINIQUE', 'MAC', 'VICHY', 'BERTOLDI PROFESSIONAL'];
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [view, setView] = useState('calendar');
+  const [events, setEvents] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedBranch, setSelectedBranch] = useState('Todas');
+  const [currentMonth, setCurrentMonth] = useState(new Date());
+  const [showModal, setShowModal] = useState(false);
+  const [editingEvent, setEditingEvent] = useState(null);
+  const [syncStatus, setSyncStatus] = useState('idle');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiResponse, setAiResponse] = useState(null);
+
+  useEffect(() => {
+    signInAnonymously(auth);
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      if (u) setUser(u);
+      setLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const q = query(collection(db, 'artifacts', appId, 'public', 'data', 'events'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setEvents(docs);
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  const marcasExistentes = useMemo(() => {
+    const registradas = events.map(e => e.marca?.toUpperCase()).filter(Boolean);
+    return [...new Set([...MARCAS_SUGERIDAS, ...registradas])].sort();
+  }, [events]);
+
+  const creadoresExistentes = useMemo(() => {
+    const registradores = events.map(e => e.creadoPor?.toUpperCase()).filter(Boolean);
+    return [...new Set(registradores)].sort();
+  }, [events]);
+
+  const filteredEvents = useMemo(() => {
+    return events.filter(e => {
+      const eventDate = new Date(e.fecha);
+      return eventDate.getMonth() === currentMonth.getMonth() && 
+             eventDate.getFullYear() === currentMonth.getFullYear() &&
+             (selectedBranch === 'Todas' || e.sucursal === selectedBranch);
+    });
+  }, [events, selectedBranch, currentMonth]);
+
+  const calendarDays = useMemo(() => {
+    const days = [];
+    const date = new Date(currentMonth.getFullYear(), currentMonth.getMonth(), 1);
+    for (let i = 0; i < date.getDay(); i++) days.push(null);
+    const totalDays = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 0).getDate();
+    for (let i = 1; i <= totalDays; i++) days.push(i);
+    return days;
+  }, [currentMonth]);
+
+  const handleAiProgram = async (theme, brand) => {
+    if (!theme) return;
+    setAiLoading(true);
+    const res = await callGemini(`Genera un temario técnico para un taller de: ${theme} marca ${brand}.`);
+    setAiResponse({ title: "Temario Propuesto ✨", text: res });
+    setAiLoading(false);
+  };
+
+  const handleAiInvite = async (event) => {
+    setAiLoading(true);
+    const res = await callGemini(`Redacta una invitación persuasiva para WhatsApp para este atelier: ${event.tematica}.`);
+    setAiResponse({ title: "Invitación ✨", text: res });
+    setAiLoading(false);
+  };
+
+  const handleSaveEvent = async (e) => {
+    e.preventDefault();
+    if (!user) return;
+    setSyncStatus('syncing');
+    const formData = new FormData(e.target);
+    const data = Object.fromEntries(formData.entries());
+    data.marca = data.marca?.toUpperCase().trim();
+    data.creadoPor = data.creadoPor?.toUpperCase().trim();
+    try {
+      if (editingEvent?.id) {
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'events', editingEvent.id), data);
+      } else {
+        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'events'), {
+          ...data, inscriptos: 0, asistentes: 0, ventas: 0, createdAt: new Date().toISOString()
+        });
+      }
+      setSyncStatus('success'); setShowModal(false); setEditingEvent(null);
+      setTimeout(() => setSyncStatus('idle'), 3000);
+    } catch (err) { setSyncStatus('idle'); }
+  };
+
+  if (loading) return <div className="h-screen bg-black text-white flex items-center justify-center font-black uppercase italic">Iniciando Atelier Pro...</div>;
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex font-sans text-slate-900">
+      <aside className="w-72 bg-black text-white h-screen fixed left-0 top-0 p-8 flex flex-col shadow-2xl z-20">
+        <div className="flex items-center gap-3 mb-12">
+          <div className="bg-fuchsia-600 p-2.5 rounded-xl"><CalendarIcon size={28} /></div>
+          <h1 className="text-2xl font-black italic tracking-tighter uppercase leading-none">Atelier <span className="text-fuchsia-600">Pro</span></h1>
+        </div>
+        <nav className="flex-1 space-y-3">
+          {[{id:'calendar', icon:CalendarIcon, label:'Calendario'}, {id:'events', icon:Clock, label:'Resultados'}, {id:'dashboard', icon:BarChart3, label:'Métricas'}].map(item => (
+            <button key={item.id} onClick={() => setView(item.id)} className={`w-full flex items-center gap-4 px-5 py-4 rounded-2xl transition-all ${view === item.id ? 'bg-fuchsia-600 text-white shadow-lg' : 'text-slate-400 hover:bg-white/5'}`}>
+              <item.icon size={20} /> <span className="font-bold text-sm uppercase">{item.label}</span>
+            </button>
+          ))}
+        </nav>
+      </aside>
+
+      <main className="flex-1 ml-72 p-12 overflow-auto">
+        {view === 'calendar' && (
+          <div className="max-w-7xl mx-auto">
+            <header className="flex justify-between items-end mb-10">
+              <h2 className="text-5xl font-black text-black tracking-tighter uppercase italic">{currentMonth.toLocaleString('es-ES', { month: 'long' })}</h2>
+              <div className="flex gap-4">
+                <select value={selectedBranch} onChange={(e) => setSelectedBranch(e.target.value)} className="bg-white border-2 border-slate-100 rounded-2xl px-6 py-4 text-[10px] font-black uppercase outline-none focus:border-fuchsia-600 shadow-sm">
+                  <option value="Todas">Todas las Sucursales</option>
+                  {SUCURSALES.map(s => <option key={s} value={s}>{s}</option>)}
+                </select>
+                <button onClick={() => setShowModal(true)} className="bg-black text-white px-8 py-4 rounded-2xl font-black text-[10px] uppercase hover:bg-fuchsia-600 transition-all shadow-xl">Nuevo Atelier</button>
+              </div>
+            </header>
+            <div className="bg-white rounded-[3rem] shadow-2xl border border-slate-100 overflow-hidden">
+              <div className="p-8 border-b bg-slate-50/50 flex gap-2">
+                <button onClick={() => setCurrentMonth(new Date(currentMonth.setMonth(currentMonth.getMonth() - 1)))} className="p-3 bg-white border rounded-xl"><ChevronLeft size={18}/></button>
+                <button onClick={() => setCurrentMonth(new Date(currentMonth.setMonth(currentMonth.getMonth() + 1)))} className="p-3 bg-white border rounded-xl"><ChevronRight size={18}/></button>
+              </div>
+              <div className="grid grid-cols-7 auto-rows-[140px]">
+                {calendarDays.map((day, i) => {
+                  const dateStr = day ? `${currentMonth.getFullYear()}-${String(currentMonth.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}` : null;
+                  const dayEvents = dateStr ? events.filter(e => e.fecha === dateStr && (selectedBranch === 'Todas' || e.sucursal === selectedBranch)) : [];
+                  return (
+                    <div key={i} className={`border-r border-b p-3 ${day ? 'bg-white hover:bg-slate-50' : 'bg-slate-50/30'}`}>
+                      {day && <span className="text-xs font-black text-slate-300">{day}</span>}
+                      <div className="space-y-1 mt-1">
+                        {dayEvents.map(e => (
+                          <div key={e.id} onClick={() => { setEditingEvent(e); setShowModal(true); }} className="text-[8px] bg-black text-white p-2 rounded-lg truncate font-black border-l-2 border-fuchsia-600 cursor-pointer hover:bg-fuchsia-600 transition-all">
+                            {e.marca}: {e.tematica}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {view === 'events' && (
+          <div className="grid grid-cols-3 gap-8">
+            {filteredEvents.map(e => (
+              <div key={e.id} className="bg-white rounded-[2.5rem] shadow-xl overflow-hidden border border-slate-100 group hover:translate-y-[-4px] transition-all">
+                <div className="p-6 bg-black text-white border-b-4 border-fuchsia-600">
+                  <p className="text-[10px] font-black text-fuchsia-500 uppercase">{e.marca}</p>
+                  <h4 className="font-black text-sm uppercase italic truncate">{e.tematica}</h4>
+                  <p className="text-[8px] text-slate-500 font-bold uppercase mt-1">Por: {e.creadoPor}</p>
+                </div>
+                <div className="p-8 space-y-4">
+                  <div className="grid grid-cols-2 gap-4">
+                    <input type="number" placeholder="Inscritos" defaultValue={e.inscriptos} onBlur={(ev) => updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'events', e.id), { inscriptos: Number(ev.target.value) })} className="bg-slate-50 border-2 rounded-xl p-3 text-xs font-black" />
+                    <input type="number" placeholder="Asistentes" defaultValue={e.asistentes} onBlur={(ev) => updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'events', e.id), { asistentes: Number(ev.target.value) })} className="bg-slate-50 border-2 rounded-xl p-3 text-xs font-black" />
+                  </div>
+                  <input type="number" placeholder="Ventas ($)" defaultValue={e.ventas} onBlur={(ev) => updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'events', e.id), { ventas: Number(ev.target.value) })} className="w-full bg-slate-50 border-2 rounded-xl p-3 text-xs font-black" />
+                  <button onClick={() => handleAiInvite(e)} className="w-full bg-black text-white py-3 rounded-xl font-black uppercase text-[9px] hover:bg-fuchsia-600 transition-all">Invitación IA ✨</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {view === 'dashboard' && (
+           <div className="grid grid-cols-4 gap-8">
+              {[
+                { label: 'Personas Academia', value: filteredEvents.reduce((acc, c) => acc + (c.asistentes || 0), 0), icon: Users, color: 'bg-black' },
+                { label: 'Eficiencia %', value: `${Math.round((filteredEvents.reduce((acc, c) => acc + (c.asistentes || 0), 0) / (filteredEvents.reduce((acc, c) => acc + (c.inscriptos || 0), 0) || 1)) * 100)}%`, icon: TrendingUp, color: 'bg-fuchsia-600' },
+                { label: 'Ventas Totales', value: `$${filteredEvents.reduce((acc, c) => acc + (c.ventas || 0), 0).toLocaleString()}`, icon: DollarSign, color: 'bg-black' },
+                { label: 'Talleres Mes', value: filteredEvents.length, icon: CalendarIcon, color: 'bg-fuchsia-600' }
+              ].map((s, i) => (
+                <div key={i} className="bg-white p-8 rounded-[2.5rem] shadow-xl flex flex-col items-center text-center">
+                  <div className={`${s.color} p-4 rounded-2xl text-white mb-4`}><s.icon size={24}/></div>
+                  <p className="text-[10px] font-black text-slate-400 uppercase mb-1">{s.label}</p>
+                  <p className="text-3xl font-black italic">{s.value}</p>
+                </div>
+              ))}
+            </div>
+        )}
+      </main>
+
+      {showModal && (
+        <div className="fixed inset-0 bg-black/90 backdrop-blur-md flex items-center justify-center z-[100] p-4 overflow-y-auto">
+          <div className="bg-white rounded-[3rem] w-full max-w-xl shadow-2xl overflow-hidden my-8 border-t-8 border-fuchsia-600 animate-in zoom-in">
+            <div className="bg-black p-8 text-white flex justify-between items-center">
+              <h2 className="text-2xl font-black italic uppercase leading-none">Agendar</h2>
+              <button onClick={() => setShowModal(false)} className="rotate-45 p-2 bg-white/10 rounded-full hover:bg-fuchsia-600 transition-all"><Plus size={24}/></button>
+            </div>
+            <form onSubmit={handleSaveEvent} className="p-10 space-y-5">
+              <div className="grid grid-cols-2 gap-4">
+                <input type="date" name="fecha" required defaultValue={editingEvent?.fecha} className="border-2 rounded-2xl p-4 font-black text-xs outline-none focus:border-fuchsia-600" />
+                <input type="time" name="horario" required defaultValue={editingEvent?.horario} className="border-2 rounded-2xl p-4 font-black text-xs outline-none focus:border-fuchsia-600" />
+              </div>
+              <select name="sucursal" required defaultValue={editingEvent?.sucursal} className="w-full border-2 rounded-2xl p-4 font-black text-[10px] uppercase">
+                {SUCURSALES.map(s => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <div className="grid grid-cols-2 gap-4">
+                <input type="text" name="marca" list="marcas-list" required defaultValue={editingEvent?.marca} placeholder="MARCA (MAYÚS)" className="border-2 rounded-2xl p-4 font-black text-xs outline-none focus:border-fuchsia-600" onChange={(e) => e.target.value = e.target.value.toUpperCase()} />
+                <input type="text" name="creadoPor" list="creadores-list" required defaultValue={editingEvent?.creadoPor} placeholder="TU NOMBRE" className="border-2 rounded-2xl p-4 font-black text-xs outline-none focus:border-fuchsia-600" onChange={(e) => e.target.value = e.target.value.toUpperCase()} />
+              </div>
+              <datalist id="marcas-list">{marcasExistentes.map(m => <option key={m} value={m}/>)}</datalist>
+              <datalist id="creadores-list">{creadoresExistentes.map(c => <option key={c} value={c}/>)}</datalist>
+              <input type="text" name="tematica" required defaultValue={editingEvent?.tematica} placeholder="TEMÁTICA DEL EVENTO" className="w-full border-2 rounded-2xl p-4 font-black text-xs outline-none focus:border-fuchsia-600" />
+              <div className="grid grid-cols-2 gap-4">
+                <input type="text" name="profesional" required defaultValue={editingEvent?.profesional} placeholder="PROFESIONAL" className="border-2 rounded-2xl p-4 font-black text-xs outline-none focus:border-fuchsia-600" />
+                <input type="url" name="googleFormUrl" defaultValue={editingEvent?.googleFormUrl} placeholder="URL GOOGLE FORM" className="border-2 rounded-2xl p-4 font-black text-xs outline-none focus:border-fuchsia-600" />
+              </div>
+              <button type="submit" disabled={syncStatus === 'syncing'} className="w-full bg-black text-white p-6 rounded-3xl font-black uppercase tracking-widest hover:bg-fuchsia-700 transition-all shadow-2xl flex items-center justify-center gap-3">
+                {syncStatus === 'syncing' ? <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent" /> : <CheckCircle2 size={20} className="text-fuchsia-400" />}
+                CONFIRMAR PUBLICACIÓN
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {aiResponse && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-[200] p-6" onClick={() => setAiResponse(null)}>
+           <div className="bg-white rounded-[3rem] w-full max-w-2xl shadow-2xl overflow-hidden animate-in slide-in-from-bottom" onClick={e => e.stopPropagation()}>
+              <div className="bg-fuchsia-600 p-8 text-white flex justify-between items-center">
+                 <h3 className="text-xl font-black uppercase italic flex items-center gap-3"><Sparkles/> {aiResponse.title}</h3>
+                 <button onClick={() => setAiResponse(null)} className="text-white hover:rotate-90 transition-all"><X size={28}/></button>
+              </div>
+              <div className="p-10 max-h-[60vh] overflow-y-auto font-medium text-slate-700 whitespace-pre-line leading-relaxed text-sm">
+                 {aiResponse.text}
+              </div>
+           </div>
+        </div>
+      )}
+
+      {aiLoading && (
+        <div className="fixed inset-0 bg-fuchsia-600/10 backdrop-blur-[2px] z-[300] flex flex-col items-center justify-center animate-pulse">
+           <div className="bg-white p-10 rounded-full shadow-2xl"><Sparkles className="text-fuchsia-600" size={48} /></div>
+           <p className="mt-4 font-black uppercase text-xs tracking-widest">Gemini está pensando...</p>
+        </div>
+      )}
+
+      {syncStatus === 'success' && (
+        <div className="fixed bottom-10 right-10 z-[120] bg-black text-white p-6 rounded-[2.5rem] shadow-2xl border-l-4 border-fuchsia-600 animate-in slide-in-from-right flex items-center gap-4">
+           <div className="bg-fuchsia-600 p-2 rounded-full"><CheckCircle2 size={24} /></div>
+           <div><p className="font-black uppercase text-xs italic tracking-widest">Sincronizado</p></div>
+        </div>
+      )}
+    </div>
+  );
+}
